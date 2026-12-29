@@ -1,0 +1,410 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Rocky Recompiled",
+  "repo": "poststructural/rocky-recompiled",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your copy of Rocky for the original Xbox (USA): its disc image (.iso), or its folder with default.xbe.",
+      "help": "Its files are installed once (about 800 MB). After that the game plays without the copy.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "default.xbe",
+        "xdvdfs": "default.xbe"
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "Rocky.exe"
+    ],
+    "args": [
+      "--play"
+    ],
+    "opens": "game"
+  },
+  "prepare": {
+    "program": [
+      "Rocky.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}"
+    ],
+    "label": "The game files from your disc",
+    "done": [
+      "{data}/game/default.xbe"
+    ],
+    "keeps_copy": true
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/settings.ini"
+        }
+      ]
+    }
+  ],
+  "saves": [
+    "{data}/UserData",
+    "{data}/TitleData",
+    "{data}/settings.ini"
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/game"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/logs"
+      }
+    ],
+    "mods": [
+      {
+        "path": "{data}/mods"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "help": "One folder for each mod, with its files at the same paths as on the disc.",
+      "open": "mods"
+    }
+  ],
+  "exit_codes": {
+    "20": "The game files are not installed, or some are missing. Set the game up again on its page.",
+    "21": "The game needs a graphics card and driver with Vulkan 1.3. Update the graphics driver, then try again.",
+    "22": "There is not enough graphics memory to run the game. Close other programs, or choose a lower Resolution in its settings."
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    }
+  },
+  "settings": [
+    {
+      "id": "window",
+      "label": "Window",
+      "help": "Fullscreen fills your screen and lets you switch apps quickly. Exclusive gives the game the screen to itself. Big Picture mode always starts in fullscreen.",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/mode": "windowed"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/mode": "fullscreen"
+          }
+        },
+        {
+          "label": "Exclusive",
+          "set": {
+            "display/mode": "exclusive"
+          }
+        }
+      ],
+      "defaults": {
+        "display/mode": "windowed"
+      },
+      "group": "Display"
+    },
+    {
+      "id": "window_size",
+      "label": "Window size",
+      "help": "The size of the game's window in Windowed mode.",
+      "choices": [
+        {
+          "label": "1280 x 720",
+          "set": {
+            "display/resolution": "1280x720"
+          }
+        },
+        {
+          "label": "1600 x 900",
+          "set": {
+            "display/resolution": "1600x900"
+          }
+        },
+        {
+          "label": "1920 x 1080",
+          "set": {
+            "display/resolution": "1920x1080"
+          }
+        },
+        {
+          "label": "2560 x 1440",
+          "set": {
+            "display/resolution": "2560x1440"
+          }
+        },
+        {
+          "label": "3840 x 2160",
+          "set": {
+            "display/resolution": "3840x2160"
+          }
+        },
+        {
+          "label": "Your screen's",
+          "set": {
+            "display/resolution": "native"
+          }
+        }
+      ],
+      "defaults": {
+        "display/resolution": "1920x1080"
+      },
+      "group": "Display",
+      "when": {
+        "display/mode": "windowed"
+      }
+    },
+    {
+      "id": "aspect",
+      "label": "Picture shape",
+      "help": "Wider shapes show more of the ring at the sides in fights. Menus and movies stay 4:3.",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "display/aspect": "auto"
+          }
+        },
+        {
+          "label": "4:3 (original)",
+          "set": {
+            "display/aspect": "4:3"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "display/aspect": "16:9"
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "display/aspect": "16:10"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "display/aspect": "21:9"
+          }
+        },
+        {
+          "label": "32:9",
+          "set": {
+            "display/aspect": "32:9"
+          }
+        }
+      ],
+      "defaults": {
+        "display/aspect": "auto"
+      },
+      "group": "Display"
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "help": "On stops the picture from tearing.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "display/vsync": "on"
+          }
+        },
+        {
+          "label": "Adaptive",
+          "set": {
+            "display/vsync": "adaptive"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "display/vsync": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "display/vsync": "on"
+      },
+      "group": "Display"
+    },
+    {
+      "id": "fps",
+      "label": "Show FPS",
+      "help": "The frame rate in the corner of the game. F10 switches it while playing.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "display/show_fps": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "display/show_fps": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "display/show_fps": "off"
+      },
+      "group": "Display"
+    },
+    {
+      "id": "render_scale",
+      "label": "Resolution",
+      "help": "What the game draws at. 480p is the console's own. Automatic picks enough for your screen. Higher needs a faster graphics card and more graphics memory.",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "graphics/render_scale": "auto"
+          }
+        },
+        {
+          "label": "480p",
+          "set": {
+            "graphics/render_scale": "1"
+          }
+        },
+        {
+          "label": "960p",
+          "set": {
+            "graphics/render_scale": "2"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "graphics/render_scale": "3"
+          }
+        },
+        {
+          "label": "1920p",
+          "set": {
+            "graphics/render_scale": "4"
+          }
+        },
+        {
+          "label": "2880p",
+          "set": {
+            "graphics/render_scale": "6"
+          }
+        },
+        {
+          "label": "3840p",
+          "set": {
+            "graphics/render_scale": "8"
+          }
+        }
+      ],
+      "defaults": {
+        "graphics/render_scale": "auto"
+      },
+      "group": "Graphics"
+    },
+    {
+      "id": "texture_filter",
+      "label": "Texture filtering",
+      "help": "Keeps textures sharp at shallow angles. Original looks as the Xbox drew it.",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "graphics/texture_filter": "original"
+          }
+        },
+        {
+          "label": "Smooth",
+          "set": {
+            "graphics/texture_filter": "smooth"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "graphics/texture_filter": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "graphics/texture_filter": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "graphics/texture_filter": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "graphics/texture_filter": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "graphics/texture_filter": "smooth"
+      },
+      "group": "Graphics"
+    },
+    {
+      "id": "skip_intro",
+      "label": "Skip the intro",
+      "help": "Goes to the title screen without the logos and the intro movie.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "game/skip_intro": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "game/skip_intro": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "game/skip_intro": "off"
+      },
+      "group": "Game"
+    }
+  ]
+}
