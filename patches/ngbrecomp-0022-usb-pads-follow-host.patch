@@ -1,0 +1,237 @@
+A pad in the second port once the host has a second controller, also in the
+middle of a game (versus). RECOMP_USB_PADS still fixes the number. With it,
+from ngbrecomp 1.2.6: interrupt status bits set and cleared atomically, no done
+queue lost while the driver has one, and no giving up on a slow USB start.
+
+diff --git a/xboxrecomp/src/usb/ohci.c b/xboxrecomp/src/usb/ohci.c
+index da2398f..062c2e6 100644
+--- a/xboxrecomp/src/usb/ohci.c
++++ b/xboxrecomp/src/usb/ohci.c
+@@ -169,6 +169,9 @@ typedef struct {
+      * thread watches it to tell a source nobody is servicing from one that
+      * is simply busy -- see the delivery loop. */
+     volatile unsigned ack_seq;
++    /* Transfers retired while the driver had not yet taken the last done
++     * queue (WDH still set): held, and published with the next one. */
++    uint32_t held_done;
+ } OhciController;
+ 
+ static void ohci_update_line(OhciController *hc);
+@@ -183,7 +186,10 @@ static int s_device_hc;
+  * MCPX's own hubs have; RECOMP_USB_NDP exists because which slot XAPI gives a
+  * pad is decided somewhere in here and the mapping is worth measuring. */
+ static unsigned s_ndp = OHCI_PORTS;
+-static int s_npads = 1;          /* RECOMP_USB_PADS */
++/* How many pads may be plugged in. By default every host pad gets one, as it
++ * is connected (s_pads_follow_host); RECOMP_USB_PADS fixes the number. */
++static int s_npads = 1;
++static int s_pads_follow_host;
+ static int s_enabled;
+ static int s_trace;
+ 
+@@ -282,7 +288,10 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+                 wr32(hcca + HCCA_DONE_HEAD, 0);
+             hc->reg[HcDoneHead / 4] = 0;
+         }
+-        *r &= ~v;                       /* write 1 to clear                 */
++        /* write 1 to clear -- atomically: the service thread sets bits here at the same time, and a plain
++         * read-modify-write on either side lost the other's (a done queue never seen, or an ack lost and
++         * every later queue held: rumble stopping after minutes, #15) */
++        __atomic_fetch_and(r, ~v, __ATOMIC_SEQ_CST);
+         hc->ack_seq++;
+         if (ohci_irq_via_kernel())
+             ohci_update_line(hc);
+@@ -359,7 +368,7 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+             if (*ps & PORT_CCS)
+                 *ps |= PORT_PES;
+             *ps |= PORT_PRSC;
+-            hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++            __atomic_fetch_or(&hc->reg[HcInterruptStatus / 4], INTR_RHSC, __ATOMIC_SEQ_CST);
+         }
+         return;
+     }
+@@ -742,15 +751,38 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+     return completed;
+ }
+ 
+-/* Publish the done queue where the driver reads it and say so. */
++/* Publish the done queue where the driver reads it and say so.
++ *
++ * Only once the driver has taken the last one, as OHCI has it: while WDH is
++ * still set, HccaDoneHead is the driver's, and writing over it lost every
++ * transfer published there before. Those are held and go out together with
++ * the next queue. A lost one is never noticed by the driver, and its request
++ * stays pending for good -- XInputSetState's, then the game asks for no more
++ * rumble (Ninja Gaiden Black's vibration stopping after a while, #15). */
+ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
+ {
+     uint32_t hcca = hc->reg[HcHCCA / 4];
+ 
++    if (done_head && hc->held_done) {   /* the older ones after the newer */
++        uint32_t td = done_head, next;
++        int guard = 0;
++        while ((next = rd32(td + 8) & ED_PTR_MASK) && guard++ < 1024)
++            td = next;
++        wr32(td + 8, hc->held_done);
++    } else if (!done_head) {
++        done_head = hc->held_done;
++    }
++    hc->held_done = 0;
++    if (!done_head)
++        return;
++    if (hc->reg[HcInterruptStatus / 4] & INTR_WDH) {
++        hc->held_done = done_head;   /* the driver has not taken the last */
++        return;
++    }
+     if (hcca)
+         wr32(hcca + HCCA_DONE_HEAD, done_head);
+     hc->reg[HcDoneHead / 4] = done_head;
+-    hc->reg[HcInterruptStatus / 4] |= INTR_WDH;
++    __atomic_fetch_or(&hc->reg[HcInterruptStatus / 4], INTR_WDH, __ATOMIC_SEQ_CST);
+ }
+ 
+ /* Both runners add to the caller's done queue rather than publishing their
+@@ -943,7 +975,7 @@ static void ohci_raise(OhciController *hc, uint32_t source)
+     uint32_t enable = hc->reg[HcInterruptEnable / 4];
+     int claimed;
+ 
+-    hc->reg[HcInterruptStatus / 4] |= source;
++    __atomic_fetch_or(&hc->reg[HcInterruptStatus / 4], source, __ATOMIC_SEQ_CST);
+ 
+     if (ohci_irq_via_kernel()) {
+         ohci_update_line(hc);
+@@ -1072,9 +1104,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+ 
+         /* Operational is HCFS == 10b in bits 7:6. Interrupting a controller
+          * the driver has not started yet is not a test of anything. */
++        /* However long the driver takes to start: this gave up after 1500 passes, 30 s when a pass was 20 ms
++         * and 6 s since it is 4, and a title slower than that to reach its USB start (its files on a network
++         * drive, #317) then ran its whole session without a controller. A pass that finds nothing started
++         * costs a read. */
+         if ((control & 0xC0u) != 0x80u) {
+-            if (++waited > 1500)              /* 30 s and it never started */
+-                break;
++            waited++;
+             continue;
+         }
+         if (!(enable & INTR_MIE))
+@@ -1094,25 +1129,30 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             unsigned port = pspec ? (unsigned)atoi(pspec) : 0u;
+             if (port >= s_ndp) port = s_ndp - 1u;
+             hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
+-            hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++            __atomic_fetch_or(&hc->reg[HcInterruptStatus / 4], INTR_RHSC, __ATOMIC_SEQ_CST);
+             plugged = 1;
+             s_plugged_pads = 1;
+             first_port = port;
+             fprintf(stderr, "  [OHCI0] operational after %u ms; device "
+-                            "arriving on port 1\n", waited * 20);
++                            "arriving on port 1\n", waited * OHCI_TICK_MS);
+             fflush(stderr);
+         }
+ 
+         /* More pads, one at a time: each arrives after the previous one is
+          * configured, on the next port, so the driver enumerates them in
+          * turn and there is only ever one device at the default address.
+-         * RECOMP_USB_PADS sets how many (1-4). */
++         * RECOMP_USB_PADS sets how many (1-4); without it a pad arrives once
++         * the host has a controller for it, also in the middle of a game. A
++         * pad stays plugged in after that, as the first one does: its host
++         * controller coming back carries on where it was. */
+         if (plugged && s_plugged_pads < s_npads
+-            && usb_gamepad_configured(s_plugged_pads - 1)) {
++            && usb_gamepad_configured(s_plugged_pads - 1)
++            && (!s_pads_follow_host
++                || usb_gamepad_host_present(s_plugged_pads))) {
+             if (++settle > 50) {                 /* ~1 s after the last */
+                 unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
+                 hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
+-                hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++                __atomic_fetch_or(&hc->reg[HcInterruptStatus / 4], INTR_RHSC, __ATOMIC_SEQ_CST);
+                 fprintf(stderr, "  [OHCI0] pad %d arriving on port %u%c",
+                         s_plugged_pads + 1, port + 1, 10);
+                 fflush(stderr);
+@@ -1131,8 +1171,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+          * a frame ever starting, enumeration stops one transfer past
+          * SET_ADDRESS with the driver waiting for time to pass.
+          *
+-         * Twenty frames a tick because a frame is 1 ms and this loop sleeps
+-         * 20. The count is what drivers compare; the rate is what they feel,
++         * OHCI_TICK_MS frames a tick because a frame is 1 ms and this loop sleeps
++         * that long. The count is what drivers compare; the rate is what they feel,
+          * and both are closer to right this way than a counter that never
+          * moves. */
+         {
+@@ -1144,7 +1184,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+              * controller zeroes, so a dword write is what hardware does. */
+             if (hcca)
+                 wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
+-            hc->reg[HcInterruptStatus / 4] |= INTR_SF;
++            __atomic_fetch_or(&hc->reg[HcInterruptStatus / 4], INTR_SF, __ATOMIC_SEQ_CST);
+         }
+ 
+         /* Be the bus master. ControlListEnable in HcControl says the driver
+@@ -1206,7 +1246,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+          * re-arms the interrupt endpoint from that completion -- stopped
+          * polling the pad. A real controller accumulates everything that
+          * retires in a frame and writes the queue back once; so does this. */
+-        if (pass_done)
++        if (pass_done || hc->held_done)
+             ohci_publish_done(hc, pass_done);
+ 
+         /* Level-triggered, which is what OHCI is: while an enabled source is
+@@ -1309,6 +1349,12 @@ void xbox_OhciInit(void)
+         if (padspec) {
+             int n = atoi(padspec);
+             if (n >= 1 && n <= USB_GAMEPAD_MAX) s_npads = n;
++        } else {
++            /* One for each port there is. Not more ports for more pads: XAPI
++             * numbers the players differently on a four-port hub (port 3 is
++             * player 1), so that takes RECOMP_USB_PADS and _PORT. */
++            s_npads = (int)s_ndp;
++            s_pads_follow_host = 1;
+         }
+         if ((unsigned)s_npads > s_ndp)
+             s_ndp = (unsigned)s_npads;      /* a port for every pad */
+@@ -1348,8 +1394,9 @@ void xbox_OhciInit(void)
+ #endif
+ 
+     fprintf(stderr, "  OHCI: two controllers at 0x%08X and 0x%08X, "
+-                    "%d ports each, one device on HC0 port 1\n",
+-            XBOX_OHCI0_BASE, XBOX_OHCI1_BASE, OHCI_PORTS);
++                    "%u ports each, up to %d pads on HC%d%s\n",
++            XBOX_OHCI0_BASE, XBOX_OHCI1_BASE, s_ndp, s_npads, s_device_hc,
++            s_pads_follow_host ? " (one for each host controller)" : "");
+     fflush(stderr);
+ 
+     {
+diff --git a/xboxrecomp/src/usb/usb_gamepad.c b/xboxrecomp/src/usb/usb_gamepad.c
+index 9eb80a2..7087640 100644
+--- a/xboxrecomp/src/usb/usb_gamepad.c
++++ b/xboxrecomp/src/usb/usb_gamepad.c
+@@ -570,6 +570,12 @@ static void inject_analog(int pad, uint8_t *out)
+ }
+ volatile int usb_gamepad_block;
+ 
++int usb_gamepad_host_present(int pad)
++{
++    XBOX_INPUT_STATE state;
++    return xbox_InputGetState((DWORD)pad, &state) == 0;
++}
++
+ int usb_gamepad_report(int pad, uint8_t *out, int max)
+ {
+     XBOX_INPUT_STATE state;
+diff --git a/xboxrecomp/src/usb/usb_gamepad.h b/xboxrecomp/src/usb/usb_gamepad.h
+index 150b73a..f927448 100644
+--- a/xboxrecomp/src/usb/usb_gamepad.h
++++ b/xboxrecomp/src/usb/usb_gamepad.h
+@@ -42,6 +42,8 @@ void usb_gamepad_rumble(int pad, const uint8_t *data, int len);
+  * and whether it has been configured. */
+ uint8_t usb_gamepad_address(int pad);
+ int usb_gamepad_configured(int pad);
++/* 1 while the host has a controller for pad `pad`. */
++int usb_gamepad_host_present(int pad);
+ 
+ /* Up to four pads, one per Xbox controller port. Pad n is driven by host
+  * XInput pad n and by pad-script steps prefixed "p<n+1>-". */

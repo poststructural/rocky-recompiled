@@ -1,0 +1,252 @@
+The renderer's buffers at the size the render scale needs, not the largest one's
+(4.5 GB in all, now 0.7 GB at 1080p): GPUs with little memory of their own
+refused them and the game crashed at start-up. The compute buffers' size is
+ngbrecomp's own later fix (its #73), here also following a scale changed in
+game. A renderer that cannot start tells the host why (nv2a_vk_fatal).
+
+diff --git a/xboxrecomp/src/nv2a_vk/xemu/pgraph/pgraph.c b/xboxrecomp/src/nv2a_vk/xemu/pgraph/pgraph.c
+index 2c532a5..6e24259 100644
+--- a/xboxrecomp/src/nv2a_vk/xemu/pgraph/pgraph.c
++++ b/xboxrecomp/src/nv2a_vk/xemu/pgraph/pgraph.c
+@@ -290,6 +290,18 @@ void nv2a_context_init(void)
+     }
+ }
+ 
++/* xboxrecomp: the renderer cannot start (memory: the GPU has not enough), and
++ * the program ends. The host overrides this to tell the player why; without
++ * that a window opened and closed with nothing said. */
++static char s_init_error[256];
++void nv2a_vk_fatal(int memory, const char *why);
++__attribute__((weak)) void nv2a_vk_fatal(int memory, const char *why)
++{
++    (void)memory;
++    fprintf(stderr, "nv2a: %s\n", why);
++    exit(1);
++}
++
+ static bool attempt_renderer_init(PGRAPHState *pg)
+ {
+     NV2AState *d = container_of(pg, NV2AState, pgraph);
+@@ -307,6 +319,7 @@ static bool attempt_renderer_init(PGRAPHState *pg)
+     if (local_err) {
+         const char *msg = error_get_pretty(local_err);
+         xemu_queue_error_message(msg);
++        snprintf(s_init_error, sizeof s_init_error, "%s", msg);
+         error_free(local_err);
+         local_err = NULL;
+         return false;
+@@ -335,6 +348,7 @@ static void init_renderer(PGRAPHState *pg)
+     // FIXME: Try others
+ 
+     fprintf(stderr, "Fatal error: cannot initialize renderer\n");
++    nv2a_vk_fatal(0, s_init_error[0] ? s_init_error : "cannot initialize renderer");
+     exit(1);
+ }
+ 
+diff --git a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/buffer.c b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/buffer.c
+index 46789bd..54f8317 100644
+--- a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/buffer.c
++++ b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/buffer.c
+@@ -19,7 +19,7 @@
+ 
+ #include "renderer.h"
+ 
+-static void create_buffer(PGRAPHState *pg, StorageBuffer *buffer)
++static bool try_create_buffer(PGRAPHState *pg, StorageBuffer *buffer)
+ {
+     PGRAPHVkState *r = pg->vk_renderer_state;
+ 
+@@ -29,9 +29,39 @@ static void create_buffer(PGRAPHState *pg, StorageBuffer *buffer)
+         .usage = buffer->usage,
+         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+     };
+-    VK_CHECK(vmaCreateBuffer(r->allocator, &buffer_create_info,
+-                             &buffer->alloc_info, &buffer->buffer,
+-                             &buffer->allocation, NULL));
++    VkResult res = vmaCreateBuffer(r->allocator, &buffer_create_info,
++                                   &buffer->alloc_info, &buffer->buffer,
++                                   &buffer->allocation, NULL);
++    if (res != VK_SUCCESS) {
++        fprintf(stderr, "nv2a: a buffer of %llu MB: vk_result = %d\n",
++                (unsigned long long)(buffer->buffer_size >> 20), res);
++        buffer->buffer = VK_NULL_HANDLE;
++        buffer->allocation = VK_NULL_HANDLE;
++        return false;
++    }
++    return true;
++}
++
++/* xboxrecomp: the compute buffers hold a depth-stencil surface being
++ * converted, 8 bytes a pixel at its scale. xemu sizes both for the largest
++ * scale, 10x: 800 MB of device memory each, which GPUs with little of it
++ * refuse, and the renderer then crashed on the missing buffers. Here they fit
++ * the scale in use (r->compute_scale, which surface.c never goes over) and
++ * grow in pgraph_vk_fit_compute_buffers when the player raises it. */
++static size_t compute_buffer_size(int scale)
++{
++    size_t scaled = (size_t)(1024 * scale) * (1024 * scale) * 8;
++    size_t square = (size_t)2048 * 2048 * 8;   /* a large depth texture at 1x */
++    return MAX(scaled, square);
++}
++
++static int wanted_compute_scale(void)
++{
++    int user = g_config.display.quality.surface_scale;
++    const char *e = getenv("NV2A_SHADOW_SCALE");
++    int shadow = pgraph_vk_shadow_scale > 0 ? pgraph_vk_shadow_scale : e ? atoi(e) : 1;
++    int scale = MAX(MAX(user, shadow), 1);
++    return MIN(scale, 10);
+ }
+ 
+ static void destroy_buffer(PGRAPHState *pg, StorageBuffer *buffer)
+@@ -72,11 +102,12 @@ void pgraph_vk_init_buffers(NV2AState *d)
+         .buffer_size = r->storage_buffers[BUFFER_STAGING_DST].buffer_size,
+     };
+ 
++    r->compute_scale = wanted_compute_scale();
+     r->storage_buffers[BUFFER_COMPUTE_DST] = (StorageBuffer){
+         .alloc_info = device_alloc_create_info,
+         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+-        .buffer_size = (1024 * 10) * (1024 * 10) * 8,
++        .buffer_size = compute_buffer_size(r->compute_scale),
+     };
+ 
+     r->storage_buffers[BUFFER_COMPUTE_SRC] = (StorageBuffer){
+@@ -90,7 +121,9 @@ void pgraph_vk_init_buffers(NV2AState *d)
+         .alloc_info = device_alloc_create_info,
+         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+-        .buffer_size = sizeof(pg->inline_elements) * 100,
++        /* xboxrecomp: 8 of the longest batches, not 100 (200 MB, twice): a
++         * full buffer is submitted and started again (ensure_buffer_space). */
++        .buffer_size = sizeof(pg->inline_elements) * 8,
+     };
+ 
+     r->storage_buffers[BUFFER_INDEX_STAGING] = (StorageBuffer){
+@@ -125,8 +158,9 @@ void pgraph_vk_init_buffers(NV2AState *d)
+         .alloc_info = device_alloc_create_info,
+         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+-        .buffer_size = NV2A_VERTEXSHADER_ATTRIBUTES * NV2A_MAX_BATCH_LENGTH *
+-                       4 * sizeof(float) * 10,
++        /* xboxrecomp: 2 of the longest batches, not 10 (1.3 GB, twice) */
++        .buffer_size = (size_t)NV2A_VERTEXSHADER_ATTRIBUTES *
++                       NV2A_MAX_BATCH_LENGTH * 4 * sizeof(float) * 2,
+     };
+ 
+     r->storage_buffers[BUFFER_VERTEX_INLINE_STAGING] = (StorageBuffer){
+@@ -149,7 +183,8 @@ void pgraph_vk_init_buffers(NV2AState *d)
+     };
+ 
+     for (int i = 0; i < BUFFER_COUNT; i++) {
+-        create_buffer(pg, &r->storage_buffers[i]);
++        if (!try_create_buffer(pg, &r->storage_buffers[i]))
++            nv2a_vk_fatal(1, "not enough graphics memory for the renderer's buffers");
+     }
+ 
+     // FIXME: Add fallback path for device using host mapped memory
+@@ -167,6 +202,33 @@ void pgraph_vk_init_buffers(NV2AState *d)
+     }
+ }
+ 
++/* xboxrecomp: after a change of scale, with nothing in flight and no surface
++ * left (pgraph_vk_flush). Without the memory the old scale stays. */
++void pgraph_vk_fit_compute_buffers(PGRAPHState *pg)
++{
++    PGRAPHVkState *r = pg->vk_renderer_state;
++    int scale = wanted_compute_scale();
++    StorageBuffer grown[2];
++
++    if (scale <= r->compute_scale)
++        return;
++    for (int i = 0; i < 2; i++) {
++        grown[i] = r->storage_buffers[i ? BUFFER_COMPUTE_SRC : BUFFER_COMPUTE_DST];
++        grown[i].buffer_size = compute_buffer_size(scale);
++        if (!try_create_buffer(pg, &grown[i])) {
++            if (i)
++                destroy_buffer(pg, &grown[0]);
++            fprintf(stderr, "nv2a: render scale stays at %dx\n", r->compute_scale);
++            return;
++        }
++    }
++    destroy_buffer(pg, &r->storage_buffers[BUFFER_COMPUTE_DST]);
++    destroy_buffer(pg, &r->storage_buffers[BUFFER_COMPUTE_SRC]);
++    r->storage_buffers[BUFFER_COMPUTE_DST] = grown[0];
++    r->storage_buffers[BUFFER_COMPUTE_SRC] = grown[1];
++    r->compute_scale = scale;
++}
++
+ void pgraph_vk_finalize_buffers(NV2AState *d)
+ {
+     PGRAPHState *pg = &d->pgraph;
+diff --git a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.c b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.c
+index 446a1ee..2167b0a 100644
+--- a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.c
++++ b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.c
+@@ -125,6 +125,8 @@ static void pgraph_vk_flush(NV2AState *d)
+         pgraph_vk_drop_textures(pg);
+     }
+     pgraph_vk_surface_flush(d);
++    pgraph_vk_fit_compute_buffers(pg);
++    pgraph_vk_reload_surface_scale_factor(pg);
+     pgraph_vk_mark_textures_possibly_dirty(d, 0, memory_region_size(d->vram));
+     pgraph_vk_update_vertex_ram_buffer(&d->pgraph, 0, d->vram_ptr,
+                                        memory_region_size(d->vram));
+diff --git a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.h b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.h
+index f928deb..fa0641b 100644
+--- a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.h
++++ b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/renderer.h
+@@ -387,6 +387,7 @@ typedef struct PGRAPHVkState {
+     int descriptor_set_index;
+ 
+     StorageBuffer storage_buffers[BUFFER_COUNT];
++    int compute_scale;      /* xboxrecomp: the scale the compute buffers fit */
+ 
+     MemorySyncRequirement vertex_ram_buffer_syncs[NV2A_VERTEXSHADER_ATTRIBUTES];
+     size_t num_vertex_ram_buffer_syncs;
+@@ -498,6 +499,9 @@ void pgraph_vk_destroy_shader_module(PGRAPHVkState *r, ShaderModuleInfo *info);
+ // buffer.c
+ void pgraph_vk_init_buffers(NV2AState *d);
+ void pgraph_vk_finalize_buffers(NV2AState *d);
++void pgraph_vk_fit_compute_buffers(PGRAPHState *pg);
++extern int pgraph_vk_shadow_scale;
++void nv2a_vk_fatal(int memory, const char *why);
+ bool pgraph_vk_buffer_has_space_for(PGRAPHState *pg, int index,
+                                     VkDeviceSize size,
+                                     VkDeviceAddress alignment);
+diff --git a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/surface.c b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/surface.c
+index df20633..07548ac 100644
+--- a/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/surface.c
++++ b/xboxrecomp/src/nv2a_vk/xemu/pgraph/vk/surface.c
+@@ -75,7 +75,8 @@ unsigned int pgraph_vk_get_surface_scale_factor(NV2AState *d)
+ 
+ void pgraph_vk_reload_surface_scale_factor(PGRAPHState *pg)
+ {
+-    int factor = g_config.display.quality.surface_scale;
++    int factor = MIN((int)g_config.display.quality.surface_scale,
++                     pg->vk_renderer_state->compute_scale);
+     pg->surface_scale_factor = MAX(factor, 1);
+ }
+ 
+@@ -1698,7 +1699,10 @@ void pgraph_vk_surface_update(NV2AState *d, bool upload, bool color_write,
+              * with its neighbours, and the cloth broke (a rigid plank, like
+              * the stale-vertex bug). Small or swizzled targets stay at 1x. */
+             {
+-                unsigned int user = g_config.display.quality.surface_scale;
++                /* Not over what the compute buffers hold: a raised scale
++                 * waits for them (pgraph_vk_fit_compute_buffers). */
++                unsigned int user = MIN((unsigned)g_config.display.quality.surface_scale,
++                                        (unsigned)r->compute_scale);
+                 bool big = pg->surface_shape.clip_width >= 640 &&
+                            pg->surface_shape.clip_height >= 448 &&
+                            pg->surface_type != NV097_SET_SURFACE_FORMAT_TYPE_SWIZZLE;
+@@ -1734,7 +1738,7 @@ void pgraph_vk_surface_update(NV2AState *d, bool upload, bool color_write,
+                         int v = e ? atoi(e) : 1;
+                         pgraph_vk_shadow_scale = v < 1 ? 1 : v > 10 ? 10 : v;
+                     }
+-                    want = pgraph_vk_shadow_scale;
++                    want = MIN(pgraph_vk_shadow_scale, r->compute_scale);
+                 }
+                 static int scale_log = -1;
+                 if (scale_log < 0)
