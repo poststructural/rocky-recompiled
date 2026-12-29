@@ -10,7 +10,8 @@
  * the reference the launcher follows.
  *
  * Where: settings.ini beside the executable when it is writable (a portable
- * install), else in the save directory.
+ * install), else in the save directory. Under RecompLauncher always in its data
+ * folder (the save directory then): an update replaces the executable's.
  */
 #include <ctype.h>
 #include <stdio.h>
@@ -28,6 +29,18 @@ static void set_default(const char *name, const char *value)
 #else
     setenv(name, value, 0);
 #endif
+}
+
+int rky_recomplauncher(void)
+{
+    const char *e = getenv("RECOMPLAUNCHER");
+    return e && *e && strcmp(e, "0") != 0;
+}
+
+const char *rky_recomplauncher_data(void)
+{
+    const char *e = getenv("RECOMPLAUNCHER_DATA");
+    return e && *e ? e : NULL;
 }
 
 static const char DEFAULT_INI[] =
@@ -242,7 +255,10 @@ void rky_settings_load(RkySettings *s, const char *exe_dir, const char *save_dir
     s->update_check = 1;
     snprintf(s->texture_filter, sizeof s->texture_filter, "smooth");
 
-    snprintf(path, sizeof path, "%ssettings.ini", exe_dir);
+    if (rky_recomplauncher_data())
+        snprintf(path, sizeof path, "%s/settings.ini", save_dir);
+    else
+        snprintf(path, sizeof path, "%ssettings.ini", exe_dir);
     f = fopen(path, "r");
     if (!f) {
         /* Portable if the exe's folder takes the file, else the save folder. */

@@ -8,7 +8,8 @@
  *
  * Game data: a "game" directory next to the executable (default.xbe and
  * the rest of the disc), RKY_GAME_DIR, or argv[1].
- * Saves: RKY_SAVE_DIR, else %LOCALAPPDATA%/RockyRecompiled.
+ * Saves: RKY_SAVE_DIR, else RECOMPLAUNCHER_DATA (RecompLauncher), else
+ * userdata/ with a portable.txt, else %LOCALAPPDATA%/RockyRecompiled.
  *
  * Renderer: RKY_RENDERER=xemu (default, a window), null (no window).
  */
@@ -302,8 +303,35 @@ static LONG WINAPI crash_filter(PEXCEPTION_POINTERS ep)
              "A report was saved to:\n%s\n\n"
              "Please attach it and log.txt from the same folder to a bug report.",
              path);
-    MessageBoxA(NULL, msg, "Rocky Recompiled", MB_OK | MB_ICONERROR);
+    if (!rky_recomplauncher())   /* it shows the log itself */
+        MessageBoxA(NULL, msg, "Rocky Recompiled", MB_OK | MB_ICONERROR);
     return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/* The game cannot run on this computer as it is: say why, then end. Under
+ * RecompLauncher the exit code says it (recomplauncher.json). */
+static void give_up(int code, const char *msg)
+{
+    static volatile LONG once;
+    if (InterlockedExchange(&once, 1))
+        Sleep(INFINITE);          /* another thread is saying it already */
+    fprintf(stderr, "[EXIT %d] %s\n", code, msg);
+    fflush(stderr);
+    if (!rky_recomplauncher() && !s_headless)
+        MessageBoxA(NULL, msg, "Rocky Recompiled", MB_OK | MB_ICONERROR);
+    _exit(code);
+}
+
+/* The renderer's (nv2a_vk/xemu/pgraph/pgraph.c): it could not start. */
+void nv2a_vk_fatal(int memory, const char *why)
+{
+    char msg[1024];
+    snprintf(msg, sizeof msg, "%s\n\n(%s)",
+             memory ? "There is not enough graphics memory to run the game. Close other "
+                      "programs, or lower Render Scale in PC Options."
+                    : "The game needs a graphics card and driver with Vulkan. "
+                      "Update the graphics driver, then try again.", why);
+    give_up(memory ? RKY_EXIT_NO_VRAM : RKY_EXIT_NO_GPU, msg);
 }
 
 /* ── Paths ─────────────────────────────────────────────────── */
@@ -328,6 +356,8 @@ static void save_dir_path(char *out, size_t n)
 {
     const char *env = getenv("RKY_SAVE_DIR");
     if (env && *env) { snprintf(out, n, "%s", env); return; }
+    env = rky_recomplauncher_data();
+    if (env) { snprintf(out, n, "%s", env); return; }
 #if defined(_WIN32)
     {
         /* Portable: a portable.txt beside the exe keeps saves, the installed
@@ -550,6 +580,17 @@ static void resolve_display(const RkySettings *st, int *win_w, int *win_h,
            out_w, out_h, pic_w, pic_h, aspect, 640 * scale, 480 * scale, scale);
 }
 
+/* Both streams to one new file. Both append: with one at its own position,
+ * each wrote over the other's lines. */
+static void open_log(const char *path)
+{
+    FILE *f = fopen(path, "w");
+    if (f)
+        fclose(f);
+    if (freopen(path, "a", stdout))
+        freopen(path, "a", stderr);
+}
+
 /* ── Entry (host main thread: window and events) ───────────── */
 
 int main(int argc, char **argv)
@@ -563,7 +604,20 @@ int main(int argc, char **argv)
      * save folder, so a player has something to attach to a bug report. */
     {
         HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-        if (err == NULL || err == INVALID_HANDLE_VALUE ||
+        int prepare = 0;
+        for (int i = 1; i < argc; i++)
+            prepare |= !strcmp(argv[i], "--prepare");
+        if (rky_recomplauncher() && rky_recomplauncher_data() && !prepare) {
+            /* RecompLauncher adds the newest .log in this folder to a report. */
+            char log[4200], prev[4200];
+            save_dir_path(log, sizeof log - 32);
+            strcat(log, "/logs");
+            rky_mkdirs(log);
+            snprintf(prev, sizeof prev, "%s/rocky-previous.log", log);
+            strcat(log, "/rocky.log");
+            MoveFileExA(log, prev, MOVEFILE_REPLACE_EXISTING);
+            open_log(log);
+        } else if (err == NULL || err == INVALID_HANDLE_VALUE ||
             GetFileType(err) == FILE_TYPE_UNKNOWN) {
             if (AttachConsole(ATTACH_PARENT_PROCESS)) {
                 freopen("CONOUT$", "w", stdout);
@@ -573,8 +627,7 @@ int main(int argc, char **argv)
                 save_dir_path(log, sizeof log - 16);
                 rky_mkdirs(log);
                 strcat(log, "/log.txt");
-                if (freopen(log, "w", stdout))
-                    freopen(log, "a", stderr);
+                open_log(log);
             }
         }
     }
@@ -600,11 +653,13 @@ int main(int argc, char **argv)
          *   <folder>          the game's files are there
          *   --install <image> install without asking (scripted setups)
          *   --play            no launcher
-         *   --launcher        the launcher even when settings skip it */
+         *   --launcher        the launcher even when settings skip it
+         *   --prepare [--game=<image or folder>]
+         *                     RecompLauncher's setup step (rky_prepare), then quit */
         extern int rky_skip_intro, rky_hud_43;   /* recomp_manual.c */
         char exe[4096], save[4096];
-        const char *arg = NULL, *install_src = NULL;
-        int play = 0, force_launcher = 0, have_game;
+        const char *arg = NULL, *install_src = NULL, *prepare_src = NULL;
+        int play = 0, prepare = 0, force_launcher = 0, have_game;
         exe_dir(exe, sizeof exe);
         save_dir_path(save, sizeof save);
         rky_mkdirs(save);
@@ -616,10 +671,18 @@ int main(int argc, char **argv)
                 play = 1;
             else if (!strcmp(argv[i], "--launcher"))
                 force_launcher = 1;
+            else if (!strcmp(argv[i], "--prepare"))
+                prepare = 1;
+            else if (!strncmp(argv[i], "--game=", 7))
+                prepare_src = argv[i] + 7;
             else if (!strcmp(argv[i], "--update")) {
                 /* Check GitLab and install a newer release, then quit
                  * (scripted updates; the launcher does the same). */
                 int st;
+                if (rky_recomplauncher()) {
+                    printf("RecompLauncher keeps this up to date.\n");
+                    return 0;
+                }
                 rky_update_check();
                 while ((st = rky_update_state()) == RKY_UPD_CHECKING) Sleep(50);
                 if (st == RKY_UPD_AVAILABLE) {
@@ -635,6 +698,8 @@ int main(int argc, char **argv)
             else if (argv[i][0] != '-')
                 arg = argv[i];
         }
+        if (prepare)
+            return rky_prepare(prepare_src, save);
         rky_settings_load(&s_settings, exe, save);
         printf("Settings: %s\n", s_settings.path);
         rky_mods_init(exe, save);        /* src/mods.c: mods/<name>/ (listed in the launcher) */
@@ -653,8 +718,17 @@ int main(int argc, char **argv)
                 return 0;
             rky_settings_load(&s_settings, exe, save);   /* what the launcher changed */
             rky_mods_init(exe, save);
+        } else if (!have_game && rky_recomplauncher()) {
+            give_up(RKY_EXIT_NO_GAME, "The game files are not installed. Set the game up again in RecompLauncher.");
         } else if (!have_game && !rky_first_run(save, s_game_dir, sizeof s_game_dir)) {
             return 0;
+        }
+        {
+            /* Big Picture mode: a television and a controller. Not saved. */
+            const char *mode = getenv("RECOMPLAUNCHER_MODE");
+            if (rky_recomplauncher() && mode && !strcmp(mode, "bigpicture") &&
+                s_settings.mode == RKY_WINDOWED)
+                s_settings.mode = RKY_BORDERLESS;
         }
         rky_settings_apply_env(&s_settings);
         rky_skip_intro = s_settings.skip_intro;
@@ -686,8 +760,7 @@ int main(int argc, char **argv)
         if (nv2a_window_create("Rocky Recompiled", win_w, win_h,
                                s_settings.mode == RKY_WINDOWED ? 0 : 1,
                                aspect, s_settings.vsync) != 0) {
-            fprintf(stderr, "Cannot open the game window.\n");
-            return 1;
+            nv2a_vk_fatal(0, "cannot open the game window");
         }
         xbox_InputInit();
     }

@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "settings.h"
 #include "update.h"
 
 #define RKY_GITLAB_PROJECT "88056818"   /* gitlab.com/unowa001/rocky-recomp */
@@ -355,6 +356,7 @@ static DWORD WINAPI check_thread(LPVOID unused)
 void rky_update_check(void)
 {
     LONG st = s_state;
+    if (rky_recomplauncher()) return;   /* it installs and updates the game */
     if (st == RKY_UPD_CHECKING || st == RKY_UPD_DOWNLOADING || st == RKY_UPD_READY) return;
     InterlockedExchange(&s_state, RKY_UPD_CHECKING);
     CloseHandle(CreateThread(NULL, 0, check_thread, NULL, 0, NULL));
@@ -513,7 +515,7 @@ static DWORD WINAPI install_thread(LPVOID unused)
 
 void rky_update_install(const char *exe_dir)
 {
-    if (s_state != RKY_UPD_AVAILABLE) return;
+    if (s_state != RKY_UPD_AVAILABLE || rky_recomplauncher()) return;
     snprintf(s_exe_dir, sizeof s_exe_dir, "%s", exe_dir);
     InterlockedExchange(&s_progress, 0);
     InterlockedExchange(&s_state, RKY_UPD_DOWNLOADING);

@@ -41,4 +41,9 @@ int rky_settings_auto_scale(int out_w, int out_h, int cap);
 int rky_settings_set(const char *path, const char *section, const char *key,
                      const char *value);
 
+/* RecompLauncher (recomplauncher.com) starts the game with RECOMPLAUNCHER=1 and
+ * RECOMPLAUNCHER_DATA, the folder everything the game writes belongs in. */
+int rky_recomplauncher(void);              /* 1: started by it */
+const char *rky_recomplauncher_data(void); /* the folder, or NULL */
+
 #endif
