@@ -46,6 +46,18 @@ An empty file named `portable.txt` beside `Rocky.exe` keeps everything in
 `userdata\` beside it instead of `%LOCALAPPDATA%\RockyRecompiled`: saves, the
 installed game files, the game's cache and `log.txt`.
 
+## RecompLauncher
+
+[RecompLauncher](https://recomplauncher.com) starts the game with
+`RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`, its `recompdata` folder. Then:
+
+- everything is kept in that folder: `settings.ini`, saves, the installed game
+  files, `mods\` and `logs\rocky.log` (`portable.txt` is ignored);
+- Rocky's updater is off, because the launcher updates the game;
+- Big Picture mode starts in fullscreen when `mode` is `windowed`;
+- a problem ends the game with an exit code the launcher explains: 20 no game
+  files, 21 no Vulkan, 22 not enough graphics memory.
+
 ## Command line
 
 | | |
@@ -54,4 +66,5 @@ installed game files, the game's cache and `log.txt`.
 | `Rocky.exe --launcher` | the launcher even with `skip_launcher = on` |
 | `Rocky.exe --install <image>` | install the game files from a disc image, then play |
 | `Rocky.exe --update` | install a newer release from GitLab, then quit |
+| `Rocky.exe --prepare --game=<image or folder>` | RecompLauncher's setup step: install the game files without a window, then quit |
 | `Rocky.exe <folder>` | use the game files in that folder |

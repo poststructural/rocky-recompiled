@@ -17,6 +17,11 @@ Options menu) says what each button does in a fight.
 | Start | Start / Menu / Options |
 | Back | Back / View / Share |
 
+## Two players
+
+The first controller is player 1, the second is player 2 as soon as it is
+connected, also in the middle of a game. The keyboard always plays as player 1.
+
 ## Keyboard
 
 | Xbox button | Key |
