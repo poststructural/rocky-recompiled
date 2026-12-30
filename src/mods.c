@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "mods.h"
+#include "settings.h"
 
 typedef struct {
     char rel[260];          /* path below the disc root, upper case, backslashes */
@@ -235,6 +236,8 @@ void rky_mods_init(const char *exe_dir, const char *save_dir)
         CreateDirectoryA(root, NULL);
         scan_root(root);
         snprintf(other, sizeof other, "%s\\mods", save_dir);
+        if (rky_recomplauncher_data())
+            CreateDirectoryA(other, NULL);   /* its Open Mods Folder button */
         if (_stricmp(root, other) != 0)
             scan_root(other);
     }

@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.20)
 #   TK=tools/ngbrecomp/xboxrecomp scripts/regen.sh
 # ============================================================================
 
-project(rocky_vk VERSION 1.0.0 LANGUAGES C CXX)
+project(rocky_vk VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)

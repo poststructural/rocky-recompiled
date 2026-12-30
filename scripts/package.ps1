@@ -5,7 +5,8 @@
 # The version is vk/CMakeLists.txt's project version. The zip holds one
 # folder, RockyRecompiled-<version>/, laid out as the updater expects
 # (src/update.c): Rocky.exe and its DLLs, Rocky.pdb (names in crash
-# reports), licenses/, README.txt, THIRD_PARTY.md, docs/, mods/README.txt.
+# reports), recomplauncher.json, licenses/, README.txt, THIRD_PARTY.md, docs/,
+# mods/README.txt.
 # Never settings.ini, saves, mods or game files.
 param([string]$Build = "build-vk", [switch]$SkipBuild)
 $ErrorActionPreference = "Stop"
@@ -29,6 +30,8 @@ New-Item -ItemType Directory -Force "$stage\licenses", "$stage\docs", "$stage\mo
 Copy-Item "$bdir\Rocky.exe", "$bdir\Rocky.pdb" $stage
 Copy-Item "$bdir\*.dll" $stage
 Copy-Item "$root\THIRD_PARTY.md" $stage
+# RecompLauncher reads it from the release: beside Rocky.exe, in every one.
+Copy-Item "$root\recomplauncher.json" $stage
 Copy-Item "$bdir\licenses\*" "$stage\licenses"
 $lic = Join-Path $root "work\windeps\sysroot\clang64\share\licenses"
 $map = @{ "SDL2\LICENSE.txt" = "SDL2-LICENSE.txt"; "glib2\COPYING" = "GLib-COPYING.txt";
@@ -63,6 +66,8 @@ and installs the game files once.
 Settings: settings.ini beside Rocky.exe (docs/SETTINGS.md).
 Controls: docs/CONTROLS.md. Mods: mods/README.txt.
 Saves and log.txt: %LOCALAPPDATA%\RockyRecompiled.
+With RecompLauncher (recomplauncher.com) all of these are in recompdata\
+beside Rocky.exe, and the launcher keeps the game up to date.
 
 Source and releases: https://gitlab.com/unowa001/rocky-recomp
 "@ | Set-Content "$stage\README.txt" -Encoding ascii

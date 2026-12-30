@@ -1,0 +1,26 @@
+Room for 16 swapchain images: a driver may make more than asked for.
+
+diff --git a/xboxrecomp/src/nv2a_vk/host/present_sdl.c b/xboxrecomp/src/nv2a_vk/host/present_sdl.c
+index 41700f0..506e68d 100644
+--- a/xboxrecomp/src/nv2a_vk/host/present_sdl.c
++++ b/xboxrecomp/src/nv2a_vk/host/present_sdl.c
+@@ -27,7 +27,7 @@
+ #include <SDL_vulkan.h>
+ 
+ #define FRAMES_IN_FLIGHT 2
+-#define MAX_SWAP_IMAGES 8
++#define MAX_SWAP_IMAGES 16   /* a driver may make more than asked for */
+ 
+ static SDL_Window *s_window;
+ static double s_aspect = 4.0 / 3.0;
+@@ -724,7 +724,9 @@ static bool create_swapchain(PGRAPHVkState *r)
+     }
+ 
+     s_image_count = MAX_SWAP_IMAGES;
+-    vkGetSwapchainImagesKHR(r->device, s_swapchain, &s_image_count, s_images);
++    VkResult got = vkGetSwapchainImagesKHR(r->device, s_swapchain, &s_image_count, s_images);
++    if (got != VK_SUCCESS)
++        fprintf(stderr, "nv2a: swapchain images: vk_result = %d, %u of them\n", got, s_image_count);
+     for (uint32_t i = 0; i < s_image_count; i++) {
+         VkSemaphoreCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+         vkCreateSemaphore(r->device, &si, NULL, &s_render_done[i]);

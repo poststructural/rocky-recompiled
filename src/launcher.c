@@ -144,6 +144,7 @@ static void draw(void)
         if (on) snprintf(info[2], sizeof info[2], "%d ON", on);
         else snprintf(info[2], sizeof info[2], "%s", nm ? "ALL OFF" : "NONE");
         snprintf(info[3], sizeof info[3], "%s",
+                 rky_recomplauncher() ? "AUTOMATIC" :
                  st == RKY_UPD_CHECKING ? "CHECKING..." : st == RKY_UPD_CURRENT ? "UP TO DATE" :
                  st == RKY_UPD_AVAILABLE ? "NEW VERSION" : st == RKY_UPD_DOWNLOADING ? "DOWNLOADING" :
                  st == RKY_UPD_READY ? "RESTART TO USE" : st == RKY_UPD_FAILED ? "COULD NOT CHECK" : "NOT CHECKED");
@@ -183,14 +184,15 @@ static void draw(void)
         static char status[200], latest[64];
         int st = rky_update_state();
         RkyUiRow r[3] = {
-            { "Check For Updates", NULL, 0, st == RKY_UPD_CHECKING || st == RKY_UPD_DOWNLOADING },
+            { "Check For Updates", NULL, 0, rky_recomplauncher() || st == RKY_UPD_CHECKING || st == RKY_UPD_DOWNLOADING },
             { latest, NULL, 0, st != RKY_UPD_AVAILABLE && st != RKY_UPD_READY },
             { "Back", NULL, 1, 0 } };
         if (st == RKY_UPD_READY) snprintf(latest, sizeof latest, "Restart Now");
         else if (st == RKY_UPD_AVAILABLE) snprintf(latest, sizeof latest, "Update To %s", rky_update_latest());
         else snprintf(latest, sizeof latest, "Update");
         switch (st) {
-        case RKY_UPD_IDLE: snprintf(status, sizeof status, "This is version %s.", RKY_VERSION); break;
+        case RKY_UPD_IDLE: snprintf(status, sizeof status, rky_recomplauncher() ? "This is version %s. RecompLauncher keeps it up to date."
+                                                                                : "This is version %s.", RKY_VERSION); break;
         case RKY_UPD_CHECKING: snprintf(status, sizeof status, "Checking GitLab for releases..."); break;
         case RKY_UPD_CURRENT: snprintf(status, sizeof status, "Version %s is the newest.", RKY_VERSION); break;
         case RKY_UPD_AVAILABLE: snprintf(status, sizeof status, "Version %s is available: %s", rky_update_latest(), rky_update_notes()); break;
@@ -260,7 +262,10 @@ static void activate(void)
                 snprintf(L.note, sizeof L.note, "Could not change %s.", m[L.sel].name);
         } else if (L.sel == n) {
             char p[MAX_PATH * 2];
-            snprintf(p, sizeof p, "%smods", L.exe_dir);
+            if (rky_recomplauncher_data())
+                snprintf(p, sizeof p, "%s\\mods", L.save_dir);
+            else
+                snprintf(p, sizeof p, "%smods", L.exe_dir);
             open_folder(p);
         } else {
             go(PAGE_MAIN);

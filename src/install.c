@@ -36,6 +36,7 @@ static const char XDVDFS_MAGIC[20] = "MICROSOFT*XBOX*MEDIA";
 static const uint64_t BASES[] = { 0, 0xFD90, 0x30600, 0xFD90000, 0x18300000 };
 
 static char s_err[1024];
+static int s_err_copy;   /* the last failure is about the player's copy itself */
 
 static void fail(const char *fmt, ...)
 {
@@ -43,8 +44,12 @@ static void fail(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(s_err, sizeof s_err, fmt, ap);
     va_end(ap);
+    s_err_copy = 0;
     fprintf(stderr, "[INSTALL] %s\n", s_err);
 }
+
+/* The same, when another copy of the game would do. */
+#define fail_copy(...) (fail(__VA_ARGS__), (void)(s_err_copy = 1))
 
 const char *rky_install_error(void) { return s_err; }
 
@@ -68,7 +73,7 @@ int rky_check_xbe(const char *dir)
     snprintf(path, sizeof path, "%s/default.xbe", dir);
     f = fopen(path, "rb");
     if (!f) {
-        fail("%s has no default.xbe.", dir);
+        fail_copy("%s has no default.xbe.", dir);
         return 0;
     }
     while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
@@ -78,7 +83,7 @@ int rky_check_xbe(const char *dir)
     }
     fclose(f);
     if (total != RKY_XBE_SIZE || h != RKY_XBE_FNV) {
-        fail("This is not the USA retail release of Rocky for the original Xbox "
+        fail_copy("This is not the USA retail release of Rocky for the original Xbox "
              "(default.xbe is %zu bytes, fingerprint %016llx). Only that release "
              "is supported.", total, (unsigned long long)h);
         return 0;
@@ -92,6 +97,7 @@ typedef struct {
     FILE *f;
     uint64_t base;
     uint64_t total, done;      /* bytes of file data, for progress */
+    uint32_t xbe_size;         /* default.xbe's */
     rky_progress_fn progress;
     void *ud;
 } Xiso;
@@ -125,7 +131,7 @@ static int xiso_open(Xiso *x, const char *path, uint32_t *root_sector, uint32_t 
     }
     fclose(x->f);
     x->f = NULL;
-    fail("%s is not an Xbox disc image.", path);
+    fail_copy("%s is not an Xbox disc image.", path);
     return 0;
 }
 
@@ -143,7 +149,7 @@ static int xiso_dir(Xiso *x, uint32_t sector, uint32_t size, const char *out, in
     dir = malloc(size);
     if (!dir || !xiso_read(x, (uint64_t)sector * SECTOR, dir, size)) {
         free(dir);
-        fail("The disc image is damaged (cannot read a directory).");
+        fail_copy("The disc image is damaged (cannot read a directory).");
         return 0;
     }
     stack[sp++] = 0;
@@ -183,6 +189,8 @@ static int xiso_dir(Xiso *x, uint32_t sector, uint32_t size, const char *out, in
             ok = xiso_dir(x, esec, esize, path, measure);
         } else if (measure) {
             x->total += esize;
+            if (!_stricmp(name, "default.xbe"))
+                x->xbe_size = esize;
         } else {
             static unsigned char buf[1 << 20];
             FILE *o = fopen(path, "wb");
@@ -195,8 +203,13 @@ static int xiso_dir(Xiso *x, uint32_t sector, uint32_t size, const char *out, in
             }
             while (left_bytes) {
                 uint32_t n = left_bytes < sizeof buf ? left_bytes : (uint32_t)sizeof buf;
-                if (!xiso_read(x, pos, buf, n) || fwrite(buf, 1, n, o) != n) {
-                    fail("Copying %s failed (damaged image or disk full).", name);
+                if (!xiso_read(x, pos, buf, n)) {
+                    fail_copy("The disc image is damaged or cut short (cannot read %s).", name);
+                    ok = 0;
+                    break;
+                }
+                if (fwrite(buf, 1, n, o) != n) {
+                    fail("Cannot write %s: the disk may be full.", name);
                     ok = 0;
                     break;
                 }
@@ -206,7 +219,10 @@ static int xiso_dir(Xiso *x, uint32_t sector, uint32_t size, const char *out, in
                 if (x->progress)
                     x->progress(x->done, x->total, x->ud);
             }
-            fclose(o);
+            if (fclose(o) != 0 && ok) {   /* the last bytes reach the disk here */
+                fail("Cannot write %s: the disk may be full.", name);
+                ok = 0;
+            }
         }
     }
     free(dir);
@@ -224,6 +240,11 @@ static int unpack_iso(const char *iso, const char *out, rky_progress_fn progress
     x.progress = progress;
     x.ud = ud;
     ok = xiso_dir(&x, rs, rz, out, 1);
+    if (ok && x.xbe_size != RKY_XBE_SIZE) {   /* before copying gigabytes */
+        fail_copy("This disc image is not the USA retail release of Rocky for the "
+                  "original Xbox. Only that release is supported.");
+        ok = 0;
+    }
     if (ok) {
         CreateDirectoryA(out, NULL);
         ok = xiso_dir(&x, rs, rz, out, 0);
@@ -364,6 +385,141 @@ int rky_install(const char *src, const char *save_dir, char *game_dir, size_t n,
     }
     snprintf(game_dir, n, "%s", dest);
     return 1;
+}
+
+/* ── RecompLauncher's setup step ───────────────────────────── */
+
+/* Total size of the files under dir; with out, copies them there too. */
+static int walk_tree(const char *dir, const char *out, uint64_t *bytes,
+                     uint64_t total, rky_progress_fn progress, void *ud)
+{
+    char pat[MAX_PATH * 2];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int ok = 1;
+
+    if (out)
+        CreateDirectoryA(out, NULL);
+    snprintf(pat, sizeof pat, "%s/*", dir);
+    h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return 1;
+    do {
+        char from[MAX_PATH * 2], to[MAX_PATH * 2];
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, ".."))
+            continue;
+        snprintf(from, sizeof from, "%s/%s", dir, fd.cFileName);
+        snprintf(to, sizeof to, "%s/%s", out ? out : "", fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            ok = walk_tree(from, out ? to : NULL, bytes, total, progress, ud);
+            continue;
+        }
+        if (out) {
+            if (!CopyFileA(from, to, FALSE)) {
+                fail("Cannot copy %s (error %lu): the disk may be full.",
+                     fd.cFileName, GetLastError());
+                ok = 0;
+                break;
+            }
+            SetFileAttributesA(to, FILE_ATTRIBUTE_NORMAL);   /* off a disc: read-only */
+        }
+        *bytes += ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        if (out && progress)
+            progress(*bytes, total, ud);
+    } while (ok && FindNextFileA(h, &fd));
+    FindClose(h);
+    return ok;
+}
+
+/* <save dir>/game_size.txt: the size of the installed files, written once they
+ * are all there, so a file lost later makes the step install again. */
+static uint64_t installed_size(const char *save_dir, uint64_t write)
+{
+    char path[MAX_PATH * 2];
+    unsigned long long v = write;
+    FILE *f;
+    snprintf(path, sizeof path, "%s/game_size.txt", save_dir);
+    f = fopen(path, write ? "w" : "r");
+    if (!f)
+        return 0;
+    if (write)
+        fprintf(f, "%llu\n", v);
+    else if (fscanf(f, "%llu", &v) != 1)
+        v = 0;
+    fclose(f);
+    return v;
+}
+
+static void step_progress(uint64_t done, uint64_t total, void *ud)
+{
+    static int last = -1;
+    int pct = total ? (int)(done * 100 / total) : 0;
+    (void)ud;
+    if (pct == last)
+        return;
+    last = pct;
+    printf("progress %.2f Installing the game files\n", pct * 0.0099);
+}
+
+int rky_prepare(const char *src, const char *save_dir)
+{
+    char dest[MAX_PATH * 2], tmp[MAX_PATH * 2], xbe[MAX_PATH * 2], from[MAX_PATH * 2], out[MAX_PATH * 2];
+    uint64_t have = 0, want = installed_size(save_dir, 0);
+    DWORD attr;
+    int ok;
+
+    snprintf(dest, sizeof dest, "%s/game", save_dir);
+    snprintf(tmp, sizeof tmp, "%s/game.partial", save_dir);
+    snprintf(xbe, sizeof xbe, "%s/default.xbe", dest);
+    walk_tree(dest, NULL, &have, 0, NULL, NULL);
+    if (file_exists(xbe) && rky_check_xbe(dest) && (!want || want == have)) {
+        remove_tree(tmp);   /* what a cancelled run left */
+        if (!want)
+            installed_size(save_dir, have);
+        printf("progress 1 Already built\n");
+        return 0;
+    }
+    if (!src || !*src) {
+        printf("The game files are missing or incomplete. Choose your copy of Rocky again.\n");
+        return RKY_EXIT_NO_GAME;
+    }
+
+    printf("progress 0 Checking your copy\n");
+    snprintf(from, sizeof from, "%s", src);
+    if (has_ext(from, "default.xbe"))   /* the folder it is in */
+        from[strlen(from) - strlen("default.xbe") - 1] = 0;
+    attr = GetFileAttributesA(from);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        uint64_t total = 0, done = 0;
+        ok = rky_check_xbe(from);
+        if (ok) {
+            remove_tree(tmp);
+            walk_tree(from, NULL, &total, 0, NULL, NULL);
+            ok = walk_tree(from, tmp, &done, total, step_progress, NULL) && rky_check_xbe(tmp);
+            if (ok) {
+                remove_tree(dest);
+                ok = MoveFileA(tmp, dest);
+                if (!ok)
+                    fail("Cannot rename %s to %s.", tmp, dest);
+            }
+            if (!ok)
+                remove_tree(tmp);
+        }
+    } else {
+        ok = rky_install(from, save_dir, out, sizeof out, step_progress, NULL);
+    }
+    if (!ok) {
+        if (s_err_copy)
+            printf("wrong-input game %s\n", s_err);
+        else
+            printf("%s\n", s_err[0] ? s_err : "The installation failed.");
+        return 1;
+    }
+    have = 0;
+    walk_tree(dest, NULL, &have, 0, NULL, NULL);
+    installed_size(save_dir, have);
+    printf("progress 1 Ready to play\n");
+    return 0;
 }
 
 /* ── Finding the game ──────────────────────────────────────── */

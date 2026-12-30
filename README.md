@@ -1,5 +1,7 @@
 # Rocky — Static Recompilation
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A static recompilation of the original Xbox release of *Rocky* (Rage Games /
 Ubi Soft, 2002) into a native executable, built on
 [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) and
@@ -40,6 +42,12 @@ setup and exhibition matches, at 60 fps with music, on the Vulkan build.
   re-copied into the game's hard-disk cache automatically.
 - `settings.ini` beside the exe: window or fullscreen, resolution, aspect,
   render scale, `skip_intro` (skips the three boot movies).
+- **RecompLauncher**: `recomplauncher.json` in each release lets
+  [RecompLauncher](https://recomplauncher.com) install the game from your
+  copy, show its settings, back up its saves and start straight into the game.
+  Everything is then kept in its `recompdata` folder, and Rocky's own updater
+  is off.
+- **Two players**: a second controller joins as soon as it is connected.
 - Keyboard controls as in AnimaniacsRecompiled (Enter = Start, Space/K = A,
   L = B, arrows = D-pad); controllers through SDL (tested).
 
@@ -88,7 +96,7 @@ build-vk/Rocky.exe
 ```
 
 Saves and `log.txt` go to `%LOCALAPPDATA%\RockyRecompiled` (`RKY_SAVE_DIR`
-overrides).
+overrides; under RecompLauncher `RECOMPLAUNCHER_DATA` does).
 
 ## Layout
 
@@ -100,6 +108,7 @@ src/recomp/gen/         generated C (not committed; produced by scripts/regen.sh
 tools/xboxrecomp/       the toolkit (git submodule)
 tools/ngbrecomp/        ngbrecomp, for its xboxrecomp fork (git submodule)
 vk/                     the Vulkan build
+recomplauncher.json     how RecompLauncher sets up and starts the game
 patches/                local patches applied to the toolkits
 scripts/regen.sh        the full XBE -> C pipeline
 docs/NOTES.md           bring-up notes
